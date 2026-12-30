@@ -2,7 +2,7 @@
 
 Vendor SaaS literacy, REST half. You will mint a **Maps Demo Key**, set it as an environment variable on Eddie’s shared AWS Linux VM, and run a tiny `curl` script that POSTs one Text Search to Maps Experience agent tools.
 
-This is **not** Scenario 1.2 (MCP). Same product, later.
+Next: [Scenario 1.2](../1.2-maps-mcp/README.md) — same search through Maps MCP.
 
 ## Goal
 
