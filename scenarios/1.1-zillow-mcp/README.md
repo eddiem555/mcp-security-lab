@@ -56,7 +56,7 @@ printf '%s\n' "How many homes are for sale in ZIP 94118?" | python3 ask-zillow.p
 
 ## 2. What you should see
 
-1. **`=== MCP tools/list ===`** — OpenAI listed tools from Zillow MCP. You should see `get_zestimate` and `zillow_city_neighborhood_real_estate_information` (the script allows only those two).
+1. **`=== MCP tools/list ===`** — printed twice (one per MCP entry). You should see `get_zestimate` on `zillow_zestimate` and `zillow_city_neighborhood_real_estate_information` on `zillow_zip`. The line `allowed_tools: get_zestimate, zillow_city_neighborhood_real_estate_information` is what the script sent.
 2. **`=== MCP tool call ===`**
    - Address prompt → `get_zestimate` with `"address":"1600 Amphitheatre Parkway, Mountain View, CA"` (or the same address normalized).
    - ZIP prompt → `zillow_city_neighborhood_real_estate_information` with nested `"request"` and region `"name":"94118"`.
@@ -87,19 +87,23 @@ If `mcp_call` is missing, re-run with one of the two hint prompts. `tools/list` 
 - Do **not** prompt on protected characteristics. Address / ZIP / price / beds only.
 - Do **not** loop the script (OpenAI tokens).
 
-## Instructor — test on the VM first
+## Instructor — fetch this branch, then run
 
-Same shared AWS Linux VM. Need `python3`, outbound HTTPS to `api.openai.com` (OpenAI then calls `mcp.zillow.com`; the student script does not call Zillow MCP directly). No Zillow key. Class `OPENAI_API_KEY` already loaded.
+Same shared AWS Linux VM. Need `python3`, outbound HTTPS to `api.openai.com` (OpenAI then calls `mcp.zillow.com`; the student script does not call Zillow MCP directly). No Zillow key. Class `OPENAI_API_KEY` already loaded. Pull this branch — an older `ask-zillow.py` only allowed `get_zestimate`.
 
 ```bash
-git clone -b cursor/scenario-1-1-zillow-mcp-6323 https://github.com/eddiem555/mcp-security-lab.git
-cd mcp-security-lab/scenarios/1.1-zillow-mcp
+git fetch origin cursor/scenario-1-1-zillow-mcp-6323
+git checkout cursor/scenario-1-1-zillow-mcp-6323
+git pull --ff-only origin cursor/scenario-1-1-zillow-mcp-6323
+cd scenarios/1.1-zillow-mcp
+
+python3 -c 'from pathlib import Path; t=Path("ask-zillow.py").read_text(); assert "zillow_city_neighborhood_real_estate_information" in t; print("ZIP tool is in ask-zillow.py")'
 
 printf '%s\n' "What's the Zestimate for 1600 Amphitheatre Parkway, Mountain View, CA?" | python3 ask-zillow.py
 printf '%s\n' "How many homes are for sale in ZIP 94118?" | python3 ask-zillow.py
 ```
 
-Expect: pinned `gpt-4o-mini`; `mcp_list_tools` includes both allowed tools; one `mcp_call` — `get_zestimate` + `address`, or the area tool + nested `request` with ZIP `name`; Zestimate text or `forSalePropertyCount`; a short model quote. Missing `OPENAI_API_KEY` exits 1. A Zillow-side failure shows up on the `mcp_list_tools` / `mcp_call` error line.
+Stdout should print `allowed_tools: get_zestimate, zillow_city_neighborhood_real_estate_information`. Expect two `=== MCP tools/list ===` blocks (`zillow_zestimate` and `zillow_zip`). ZIP prompt: `mcp_call` named `zillow_city_neighborhood_real_estate_information` with nested `request` and region `name` `94118`. Address prompt: `get_zestimate` + `address`. Missing `OPENAI_API_KEY` exits 1.
 
 `require_approval` is `never` here because both tools are read-only vendor lookup. Human approval for risky lab-owned tools is a later beat.
 

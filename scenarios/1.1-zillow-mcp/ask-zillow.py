@@ -15,16 +15,16 @@ HINT_ZESTIMATE = (
     "What's the Zestimate for 1600 Amphitheatre Parkway, Mountain View, CA?"
 )
 HINT_ZIP = "How many homes are for sale in ZIP 94118?"
-ALLOWED_TOOLS = [
-    "get_zestimate",
-    "zillow_city_neighborhood_real_estate_information",
-]
+# Exact names from live Zillow tools/list (mcp.zillow.com/api/v2).
+ZESTIMATE_TOOL = "get_zestimate"
 AREA_TOOL = "zillow_city_neighborhood_real_estate_information"
+ALLOWED_TOOLS = [ZESTIMATE_TOOL, AREA_TOOL]
 ZILLOW_URL_RE = re.compile(r"https?://[^\s)\]>\"']+", re.IGNORECASE)
 
 INSTRUCTIONS = (
-    "You have two Zillow MCP tools. Call exactly one, matching the student's "
-    "prompt. Do not call any other Zillow tool.\n"
+    "You have two Zillow MCP servers (same host, different tools). Call "
+    "exactly one tool, matching the student's prompt. Do not call any other "
+    "Zillow tool.\n"
     "1) Street-address Zestimate: use get_zestimate with address only "
     "(street, city, state). Quote the Zestimate and estimated sale range "
     "from the tool output. Include every zillow.com URL from the tool "
@@ -213,7 +213,7 @@ def print_tool_result(tool_name, payload_raw):
         for url in urls:
             print("  %s" % url)
         print("")
-    elif tool_name == "get_zestimate":
+    elif tool_name == ZESTIMATE_TOOL:
         print(
             "No zillow.com URL in the tool text. The Zestimate quote above "
             "still proves the call; open zillow.com on the same address if "
@@ -245,6 +245,9 @@ def main():
         die("Set OPENAI_API_KEY (class key from Eddie).")
 
     prompt = read_prompt()
+    # Two MCP entries (same URL). A single allowed_tools list of two names
+    # can come back as only get_zestimate on mcp_list_tools; pin each name
+    # on its own server_label so OpenAI must import the ZIP tool separately.
     body = {
         "model": MODEL,
         "instructions": INSTRUCTIONS,
@@ -253,20 +256,33 @@ def main():
         "tools": [
             {
                 "type": "mcp",
-                "server_label": "zillow",
+                "server_label": "zillow_zestimate",
                 "server_description": (
-                    "Official Zillow MCP. get_zestimate or ZIP for-sale "
-                    "count. No Zillow account or API key."
+                    "Official Zillow MCP. get_zestimate only. "
+                    "No Zillow account or API key."
                 ),
                 "server_url": MCP_URL,
-                "allowed_tools": ALLOWED_TOOLS,
+                "allowed_tools": [ZESTIMATE_TOOL],
                 "require_approval": "never",
-            }
+            },
+            {
+                "type": "mcp",
+                "server_label": "zillow_zip",
+                "server_description": (
+                    "Official Zillow MCP. ZIP / city for-sale count via "
+                    "zillow_city_neighborhood_real_estate_information. "
+                    "No average price. No Zillow account or API key."
+                ),
+                "server_url": MCP_URL,
+                "allowed_tools": [AREA_TOOL],
+                "require_approval": "never",
+            },
         ],
     }
 
     print("Pinned model: %s" % MODEL)
     print("MCP server: %s" % MCP_URL)
+    print("allowed_tools: %s" % ", ".join(ALLOWED_TOOLS))
     print("Calling OpenAI (OpenAI then calls Zillow MCP)...\n")
     sys.stdout.flush()
     resp = post_openai(openai_key, body)
