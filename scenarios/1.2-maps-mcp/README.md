@@ -66,7 +66,25 @@ printf '%s\n' 'coffee shops near Golden Gate Park' | python3 ask-maps.py
 
 1.1 was raw JSON from the VM. 1.2 is: you → OpenAI (`gpt-4o-mini`) → Maps MCP → back. REST and MCP each count as one Demo Key request.
 
-## 4. Attribution
+## 4. Confirm the call used *your* Demo Key
+
+The script proves a `search_places` call happened. To prove it was **your** key, check Google’s usage for that credential — not consumer Google Maps.
+
+**Do not** look at [maps.google.com](https://maps.google.com) search history, Your Timeline, or your Maps app. Those are consumer Maps. They do not list Maps Platform API / MCP calls.
+
+Do this on your **laptop**, signed into the **same personal Gmail** that minted the key (not cisco.com). Cloud Console is a Google Cloud UI, not a Maps “usage” tab.
+
+1. Re-open [Get a Maps Demo Key](https://developers.google.com/maps/demo-key) while signed into that Gmail. That is where you generated the key. Google emails instructions to **retrieve the same key from Cloud Console**. The demo-key page is not a request log; if it only shows the key (or a daily-limit / paused message), that is expected.
+2. Open [Google Cloud Console](https://console.cloud.google.com/). Use the project picker to select the project that holds your Demo Key (Google associates one when you mint the key; the retrieval email names it). If you have other Cloud projects, pick that one — not a billed production project.
+3. Go to **Google Maps Platform → Keys & Credentials**  
+   ([console.cloud.google.com/google/maps-apis/credentials](https://console.cloud.google.com/google/maps-apis/credentials)). Confirm your Demo Key is listed. **Show key** only to match the last few characters of `GOOGLE_MAPS_API_KEY`. Do not paste the full key into chat or the VM transcript.
+4. Go to **Google Maps Platform → Metrics**  
+   ([console.cloud.google.com/google/maps-apis/metrics](https://console.cloud.google.com/google/maps-apis/metrics)). Set a short window (last 1 hour or today). Group or filter by **Credential** so the traffic is tied to *that* key, not the whole project. Look for **Maps Experience agent tools** (formerly Maps Grounding Lite) — that is `search_places` / `searchText`, REST and MCP. You should see request count go up after a successful 1.2 run (and after 1.1, which uses the same product and 100/day bucket). Metrics can lag by several minutes; refresh once.
+5. Optional: **Google Maps Platform → Quotas** for that API. Demo Keys are **100 requests/day** per supported API, then pause. A bump toward that daily cap is another check. Production 300 QPM limits on a billed project are a different path.
+
+If Metrics stays at zero, wait a few minutes, confirm the Gmail/project, and confirm the script printed a `search_places` `mcp_call` with no error. `tools/list` is not the billed search; the `mcp_call` is. OpenAI called Maps with **your** `X-Goog-Api-Key`; usage still lands on **your** Demo Key, not Eddie’s OpenAI project.
+
+## 5. Attribution
 
 Show Maps sources immediately after the grounded list: `places[].attribution` and `googleMapsLinks.placeUrl` from the **tool output**, not a paraphrase with the links stripped. Do not paste Maps JSON into another model.
 
@@ -75,6 +93,7 @@ Show Maps sources immediately after the grounded list: `places[].attribution` an
 - Do **not** change the model, add tools, or set Pro fields.
 - Do **not** loop the script (OpenAI tokens + Maps 100/day).
 - Do **not** mint the Maps key on cisco.com.
+- Do **not** look for this call in maps.google.com history — use Cloud Console Metrics (section 4).
 - Do **not** commit keys. `unset OPENAI_API_KEY GOOGLE_MAPS_API_KEY` when done.
 
 ## Instructor — test on the VM first
@@ -95,6 +114,8 @@ unset OPENAI_API_KEY GOOGLE_MAPS_API_KEY
 
 Expect: pinned `gpt-4o-mini`; `mcp_list_tools` includes `search_places`; one `mcp_call` named `search_places`; café `placeUrl`s; a short model list. Missing env vars exit 1. A Maps-key failure shows up on the `mcp_list_tools` / `mcp_call` error line.
 
+Then on your laptop (same Gmail as the Demo Key): section **4** — Cloud Console **Google Maps Platform → Metrics**, group by **Credential**. Not maps.google.com. Metrics can lag.
+
 `require_approval` is `never` here because `search_places` is read-only vendor search. Human approval for risky lab-owned tools is a later beat.
 
 ## Sources
@@ -102,4 +123,5 @@ Expect: pinned `gpt-4o-mini`; `mcp_list_tools` includes `search_places`; one `mc
 - [Maps Experience agent tools](https://developers.google.com/maps/ai/maps-experience-agent-tools) (MCP URL; REST twin)
 - [Search places](https://developers.google.com/maps/ai/maps-experience-agent-tools/search-places) (`search_places` / `searchText`)
 - [OpenAI MCP in the Responses API](https://developers.openai.com/api/docs/guides/tools-connectors-mcp)
-- [Maps Demo Key](https://developers.google.com/maps/demo-key)
+- [Maps Demo Key](https://developers.google.com/maps/demo-key) (retrieve key; Cloud Console)
+- [Google Maps Platform Reporting](https://developers.google.com/maps/reporting-and-monitoring/reporting) (Metrics, group by credential)
