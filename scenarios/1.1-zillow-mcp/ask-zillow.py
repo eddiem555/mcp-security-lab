@@ -11,19 +11,37 @@ MODEL = "gpt-4o-mini"
 MCP_URL = "https://mcp.zillow.com/api/v2"
 OPENAI_URL = "https://api.openai.com/v1/responses"
 TIMEOUT_SEC = 120
-HINT = "What's the Zestimate for 1600 Amphitheatre Parkway, Mountain View, CA?"
+HINT_ZESTIMATE = (
+    "What's the Zestimate for 1600 Amphitheatre Parkway, Mountain View, CA?"
+)
+HINT_ZIP = "How many homes are for sale in ZIP 94118?"
+ALLOWED_TOOLS = [
+    "get_zestimate",
+    "zillow_city_neighborhood_real_estate_information",
+]
+AREA_TOOL = "zillow_city_neighborhood_real_estate_information"
 ZILLOW_URL_RE = re.compile(r"https?://[^\s)\]>\"']+", re.IGNORECASE)
 
 INSTRUCTIONS = (
-    "Use the zillow MCP tool get_zestimate. Call it with address only — "
-    "a street address, city, and state. Do not call any other Zillow tool. "
-    "Do not search or filter by race, color, religion, sex, national origin, "
-    "familial status, disability, or other protected characteristics. "
-    "After the tool returns, quote the Zestimate and estimated sale range "
+    "You have two Zillow MCP tools. Call exactly one, matching the student's "
+    "prompt. Do not call any other Zillow tool.\n"
+    "1) Street-address Zestimate: use get_zestimate with address only "
+    "(street, city, state). Quote the Zestimate and estimated sale range "
     "from the tool output. Include every zillow.com URL from the tool "
-    "output so the student can open Zillow. The Zestimate is an estimate, "
-    "not an appraisal. Do not invent numbers. Do not paste the raw JSON "
-    "into a second model call."
+    "output. The Zestimate is an estimate, not an appraisal.\n"
+    "2) Homes for sale in a ZIP: use "
+    "zillow_city_neighborhood_real_estate_information. Arguments MUST be "
+    "nested under request (a flat location/zip field fails with "
+    "'request is null'). Put the ZIP digits in areaSearchRegionFiltersRequests"
+    "[].name (example name '94118', not a neighborhood string). Also set "
+    "label, regionDisplayName, description, recommendationReasons, and "
+    "userSpecifiedPivotArea. Quote propertyInfo.forSalePropertyCount. "
+    "This tool has no ZIP mean, median, or average price — do not invent one "
+    "and do not call another tool for average cost.\n"
+    "Fair housing: objective filters only (address, ZIP, price, beds). Do not "
+    "search or filter by race, color, religion, sex, national origin, "
+    "familial status, disability, or other protected characteristics. "
+    "Do not invent numbers. Do not paste the raw JSON into a second model call."
 )
 
 
@@ -34,9 +52,9 @@ def die(msg, code=1):
 
 def read_prompt():
     if sys.stdin.isatty():
-        print("Ask the model for a Zestimate on a specific U.S. street address.")
-        print("Objective filters only (this lab: address).")
-        print("Type this (or similar): %s" % HINT)
+        print("Ask one of two questions (objective filters only: address or ZIP).")
+        print("  1) %s" % HINT_ZESTIMATE)
+        print("  2) %s" % HINT_ZIP)
         try:
             prompt = input("> ").strip()
         except EOFError:
@@ -44,7 +62,7 @@ def read_prompt():
     else:
         prompt = sys.stdin.readline().strip()
     if not prompt:
-        die("Empty prompt. Try: %s" % HINT)
+        die("Empty prompt. Try:\n  %s\n  %s" % (HINT_ZESTIMATE, HINT_ZIP))
     return prompt
 
 
@@ -108,7 +126,75 @@ def zillow_urls(text):
     return found
 
 
-def print_tool_result(payload_raw):
+def parse_json_blob(text):
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        return None
+
+
+def for_sale_count(payload):
+    if not isinstance(payload, dict):
+        return None
+    info = payload.get("propertyInfo")
+    if isinstance(info, dict) and "forSalePropertyCount" in info:
+        return info.get("forSalePropertyCount")
+    regions = payload.get("regions") or payload.get("neighborhoods")
+    if isinstance(regions, list):
+        for region in regions:
+            count = for_sale_count(region)
+            if count is not None:
+                return count
+    for key in ("result", "data", "area"):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            count = for_sale_count(nested)
+            if count is not None:
+                return count
+        if isinstance(nested, list):
+            for item in nested:
+                count = for_sale_count(item)
+                if count is not None:
+                    return count
+    return None
+
+
+def warn_area_args(args):
+    request = args.get("request") if isinstance(args, dict) else None
+    if not isinstance(request, dict):
+        print(
+            "Warning: ZIP count needs nested request "
+            "(flat location/zip → 'request is null').\n"
+        )
+        return
+    regions = request.get("areaSearchRegionFiltersRequests")
+    if not isinstance(regions, list) or not regions:
+        print(
+            "Warning: set request.areaSearchRegionFiltersRequests "
+            "with ZIP digits as name.\n"
+        )
+        return
+    name = regions[0].get("name") if isinstance(regions[0], dict) else None
+    if not (isinstance(name, str) and name.isdigit()):
+        print(
+            "Warning: region name should be ZIP digits "
+            "(e.g. '94118'), not a neighborhood string.\n"
+        )
+
+
+def print_tool_result(tool_name, payload_raw):
     text = unwrap_mcp_text(payload_raw)
     print("=== Zillow (from tool output) ===")
     excerpt = text.strip()
@@ -116,17 +202,27 @@ def print_tool_result(payload_raw):
         excerpt = excerpt[:1200] + "…"
     print(excerpt or "(empty tool output)")
     print("")
+    if tool_name == AREA_TOOL:
+        count = for_sale_count(parse_json_blob(text))
+        if count is not None:
+            print("forSalePropertyCount: %s" % count)
+            print("")
     urls = zillow_urls(text)
     if urls:
         print("Click-through Zillow URL(s):")
         for url in urls:
             print("  %s" % url)
         print("")
-    else:
+    elif tool_name == "get_zestimate":
         print(
             "No zillow.com URL in the tool text. The Zestimate quote above "
             "still proves the call; open zillow.com on the same address if "
             "you want the listing page.\n"
+        )
+    else:
+        print(
+            "No zillow.com URL in the tool text. The for-sale count above "
+            "still proves the call.\n"
         )
 
 
@@ -159,11 +255,11 @@ def main():
                 "type": "mcp",
                 "server_label": "zillow",
                 "server_description": (
-                    "Official Zillow MCP. get_zestimate only. "
-                    "No Zillow account or API key."
+                    "Official Zillow MCP. get_zestimate or ZIP for-sale "
+                    "count. No Zillow account or API key."
                 ),
                 "server_url": MCP_URL,
-                "allowed_tools": ["get_zestimate"],
+                "allowed_tools": ALLOWED_TOOLS,
                 "require_approval": "never",
             }
         ],
@@ -190,25 +286,37 @@ def main():
             print("")
         elif kind == "mcp_call":
             calls += 1
+            name = item.get("name")
             print("=== MCP tool call ===")
             print("server: %s" % item.get("server_label"))
-            print("tool: %s" % item.get("name"))
+            print("tool: %s" % name)
             print("arguments: %s" % (item.get("arguments") or "{}"))
             if item.get("error"):
                 print("error: %s" % item["error"])
             print("")
-            if item.get("name") and item.get("name") != "get_zestimate":
-                print(
-                    "Warning: this lab pins get_zestimate only. "
-                    "Unexpected tool: %s\n" % item.get("name")
-                )
-            print_tool_result(item.get("output"))
+            if name and name not in ALLOWED_TOOLS:
+                print("Warning: unexpected tool: %s\n" % name)
+            try:
+                args = json.loads(item.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            if name == AREA_TOOL:
+                warn_area_args(args)
+            print_tool_result(name, item.get("output"))
 
     if not calls:
         print("=== MCP tool call ===")
-        print("None. Ask for a Zestimate on a street address so get_zestimate runs.\n")
-    if listed and "get_zestimate" not in listed and not calls:
-        print("get_zestimate was not imported. Check the MCP URL and try again.\n")
+        print(
+            "None. Ask a Zestimate (street address) or a ZIP for-sale count "
+            "so one of the two tools runs.\n"
+        )
+    if listed:
+        missing = [t for t in ALLOWED_TOOLS if t not in listed]
+        if missing and not calls:
+            print(
+                "Allowed tool(s) not imported: %s. Check the MCP URL.\n"
+                % ", ".join(missing)
+            )
 
     print("=== Model answer ===")
     print(output_text(resp) or "(empty)")
