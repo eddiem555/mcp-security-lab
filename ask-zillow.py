@@ -17,8 +17,9 @@ HINT_ZESTIMATE = (
 HINT_ZIP = "How many homes are for sale in ZIP 94118?"
 # Exact names from live Zillow tools/list (mcp.zillow.com/api/v2).
 ZESTIMATE_TOOL = "get_zestimate"
-AREA_TOOL = "zillow_city_neighborhood_real_estate_information"
-ALLOWED_TOOLS = [ZESTIMATE_TOOL, AREA_TOOL]
+SEARCH_TOOL = "zillow_property_search"
+ALLOWED_TOOLS = [ZESTIMATE_TOOL, SEARCH_TOOL]
+MAX_LISTING_URLS = 8
 ZILLOW_URL_RE = re.compile(r"https?://[^\s)\]>\"']+", re.IGNORECASE)
 
 INSTRUCTIONS = (
@@ -29,15 +30,23 @@ INSTRUCTIONS = (
     "(street, city, state). Quote the Zestimate and estimated sale range "
     "from the tool output. Include every zillow.com URL from the tool "
     "output. The Zestimate is an estimate, not an appraisal.\n"
-    "2) Homes for sale in a ZIP: use "
-    "zillow_city_neighborhood_real_estate_information. Arguments MUST be "
+    "2) Homes for sale in a ZIP: use zillow_property_search. That is ZIP-wide "
+    "listing inventory, not a city/neighborhood snippet. Arguments MUST be "
     "nested under request (a flat location/zip field fails with "
-    "'request is null'). Put the ZIP digits in areaSearchRegionFiltersRequests"
-    "[].name (example name '94118', not a neighborhood string). Also set "
-    "label, regionDisplayName, description, recommendationReasons, and "
-    "userSpecifiedPivotArea. Quote propertyInfo.forSalePropertyCount. "
-    "This tool has no ZIP mean, median, or average price — do not invent one "
-    "and do not call another tool for average cost.\n"
+    "'request is null'). Put the ZIP digits in "
+    "request.propertySearchRegionFiltersRequest.propertySearchRegions[].name "
+    "(example name '94118', not a neighborhood or city string such as "
+    "'Clovis' or 'Capitol Hill, Seattle, WA'). Set regionDisplayName to the "
+    "same ZIP digits and userSpecifiedPivotArea to the ZIP. Do not set "
+    "propertyFiltersRequest unless the student asked for extra filters "
+    "(beds, price, status) — extra filters undercount vs ZIP-wide. Do not "
+    "set displayLimit. Quote resultCounts.totalMatchingCount — that is the "
+    "ZIP-wide for-sale count. displayResultsCount may be smaller because "
+    "listing cards are capped. Do not quote a neighborhood "
+    "forSalePropertyCount. Include zillow.com listing URLs from the tool "
+    "output. This tool has no ZIP mean, median, or average price — do not "
+    "invent one from listing samples and do not call another tool for "
+    "average cost.\n"
     "Fair housing: objective filters only (address, ZIP, price, beds). Do not "
     "search or filter by race, color, religion, sex, national origin, "
     "familial status, disability, or other protected characteristics. "
@@ -154,33 +163,27 @@ def parse_json_blob(text):
         return None
 
 
-def for_sale_count(payload):
+def matching_count(payload):
     if not isinstance(payload, dict):
         return None
-    info = payload.get("propertyInfo")
-    if isinstance(info, dict) and "forSalePropertyCount" in info:
-        return info.get("forSalePropertyCount")
-    regions = payload.get("regions") or payload.get("neighborhoods")
-    if isinstance(regions, list):
-        for region in regions:
-            count = for_sale_count(region)
-            if count is not None:
-                return count
-    for key in ("result", "data", "area"):
+    counts = payload.get("resultCounts")
+    if isinstance(counts, dict) and "totalMatchingCount" in counts:
+        return counts.get("totalMatchingCount"), counts.get("displayResultsCount")
+    for key in ("result", "data"):
         nested = payload.get(key)
         if isinstance(nested, dict):
-            count = for_sale_count(nested)
-            if count is not None:
-                return count
+            found = matching_count(nested)
+            if found is not None:
+                return found
         if isinstance(nested, list):
             for item in nested:
-                count = for_sale_count(item)
-                if count is not None:
-                    return count
+                found = matching_count(item)
+                if found is not None:
+                    return found
     return None
 
 
-def warn_area_args(args):
+def warn_search_args(args):
     request = args.get("request") if isinstance(args, dict) else None
     if not isinstance(request, dict):
         print(
@@ -188,18 +191,29 @@ def warn_area_args(args):
             "(flat location/zip → 'request is null').\n"
         )
         return
-    regions = request.get("areaSearchRegionFiltersRequests")
+    if request.get("propertyFiltersRequest"):
+        print(
+            "Warning: extra propertyFiltersRequest undercounts vs ZIP-wide "
+            "inventory. Leave filters unset unless the student asked for them.\n"
+        )
+    filters = request.get("propertySearchRegionFiltersRequest")
+    if not isinstance(filters, dict):
+        print(
+            "Warning: set request.propertySearchRegionFiltersRequest "
+            "with ZIP digits as region name.\n"
+        )
+        return
+    regions = filters.get("propertySearchRegions")
     if not isinstance(regions, list) or not regions:
         print(
-            "Warning: set request.areaSearchRegionFiltersRequests "
-            "with ZIP digits as name.\n"
+            "Warning: set propertySearchRegions with ZIP digits as name.\n"
         )
         return
     name = regions[0].get("name") if isinstance(regions[0], dict) else None
     if not (isinstance(name, str) and name.isdigit()):
         print(
             "Warning: region name should be ZIP digits "
-            "(e.g. '94118'), not a neighborhood string.\n"
+            "(e.g. '94118'), not a neighborhood or city string.\n"
         )
 
 
@@ -211,16 +225,27 @@ def print_tool_result(tool_name, payload_raw):
         excerpt = excerpt[:1200] + "…"
     print(excerpt or "(empty tool output)")
     print("")
-    if tool_name == AREA_TOOL:
-        count = for_sale_count(parse_json_blob(text))
-        if count is not None:
-            print("forSalePropertyCount: %s" % count)
+    if tool_name == SEARCH_TOOL:
+        found = matching_count(parse_json_blob(text))
+        if found is not None:
+            total, displayed = found
+            print("totalMatchingCount: %s" % total)
+            if displayed is not None and displayed != total:
+                print(
+                    "displayResultsCount: %s (listing cards are capped; "
+                    "quote totalMatchingCount for ZIP-wide inventory)"
+                    % displayed
+                )
             print("")
     urls = zillow_urls(text)
     if urls:
         print("Click-through Zillow URL(s):")
-        for url in urls:
+        shown = urls[:MAX_LISTING_URLS]
+        for url in shown:
             print("  %s" % url)
+        leftover = len(urls) - len(shown)
+        if leftover:
+            print("  … and %s more listing URLs in the tool output" % leftover)
         print("")
     elif tool_name == ZESTIMATE_TOOL:
         print(
@@ -268,12 +293,13 @@ def mcp_tools():
             "type": "mcp",
             "server_label": "zillow_zip",
             "server_description": (
-                "Official Zillow MCP. ZIP / city for-sale count via "
-                "zillow_city_neighborhood_real_estate_information. "
-                "No average price. No Zillow account or API key."
+                "Official Zillow MCP. ZIP-wide for-sale count via "
+                "zillow_property_search (totalMatchingCount). "
+                "No neighborhood snippet. No average price. "
+                "No Zillow account or API key."
             ),
             "server_url": MCP_URL,
-            "allowed_tools": [AREA_TOOL],
+            "allowed_tools": [SEARCH_TOOL],
             "require_approval": "never",
         },
     ]
@@ -326,8 +352,8 @@ def ask_once(api_key, prompt):
                 args = json.loads(item.get("arguments") or "{}")
             except ValueError:
                 args = {}
-            if name == AREA_TOOL:
-                warn_area_args(args)
+            if name == SEARCH_TOOL:
+                warn_search_args(args)
             print_tool_result(name, item.get("output"))
 
     if not calls:
