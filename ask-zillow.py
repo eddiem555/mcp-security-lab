@@ -50,20 +50,27 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def print_hint():
+    print("Ask a Zestimate (street address) or a ZIP for-sale count.")
+    print("Examples:")
+    print("  %s" % HINT_ZESTIMATE)
+    print("  %s" % HINT_ZIP)
+    print("Ctrl-C to quit.\n")
+
+
 def read_prompt():
-    if sys.stdin.isatty():
-        print("Ask one of two questions (objective filters only: address or ZIP).")
-        print("  1) %s" % HINT_ZESTIMATE)
-        print("  2) %s" % HINT_ZIP)
-        try:
-            prompt = input("> ").strip()
-        except EOFError:
-            die("No prompt.")
-    else:
-        prompt = sys.stdin.readline().strip()
-    if not prompt:
-        die("Empty prompt. Try:\n  %s\n  %s" % (HINT_ZESTIMATE, HINT_ZIP))
-    return prompt
+    """One line from the student. None means quit (EOF). Empty string means skip."""
+    try:
+        if sys.stdin.isatty():
+            line = input("> ")
+        else:
+            line = sys.stdin.readline()
+            if line == "":
+                return None
+    except EOFError:
+        print("")
+        return None
+    return line.strip()
 
 
 def post_openai(api_key, body):
@@ -81,9 +88,11 @@ def post_openai(api_key, body):
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", errors="replace")
-        die("OpenAI HTTP %s:\n%s" % (err.code, detail))
+        print("OpenAI HTTP %s:\n%s" % (err.code, detail), file=sys.stderr)
+        return None
     except urllib.error.URLError as err:
-        die("OpenAI request failed: %s" % err.reason)
+        print("OpenAI request failed: %s" % err.reason, file=sys.stderr)
+        return None
 
 
 def unwrap_mcp_text(raw):
@@ -239,45 +248,44 @@ def output_text(resp):
     return "\n".join(chunks)
 
 
-def main():
-    openai_key = os.environ.get("OPENAI_API_KEY") or ""
-    if not openai_key:
-        die("Set OPENAI_API_KEY (class key from Eddie).")
-
-    prompt = read_prompt()
+def mcp_tools():
     # Two MCP entries (same URL). A single allowed_tools list of two names
     # can come back as only get_zestimate on mcp_list_tools; pin each name
     # on its own server_label so OpenAI must import the ZIP tool separately.
+    return [
+        {
+            "type": "mcp",
+            "server_label": "zillow_zestimate",
+            "server_description": (
+                "Official Zillow MCP. get_zestimate only. "
+                "No Zillow account or API key."
+            ),
+            "server_url": MCP_URL,
+            "allowed_tools": [ZESTIMATE_TOOL],
+            "require_approval": "never",
+        },
+        {
+            "type": "mcp",
+            "server_label": "zillow_zip",
+            "server_description": (
+                "Official Zillow MCP. ZIP / city for-sale count via "
+                "zillow_city_neighborhood_real_estate_information. "
+                "No average price. No Zillow account or API key."
+            ),
+            "server_url": MCP_URL,
+            "allowed_tools": [AREA_TOOL],
+            "require_approval": "never",
+        },
+    ]
+
+
+def ask_once(api_key, prompt):
     body = {
         "model": MODEL,
         "instructions": INSTRUCTIONS,
         "input": prompt,
         "store": False,
-        "tools": [
-            {
-                "type": "mcp",
-                "server_label": "zillow_zestimate",
-                "server_description": (
-                    "Official Zillow MCP. get_zestimate only. "
-                    "No Zillow account or API key."
-                ),
-                "server_url": MCP_URL,
-                "allowed_tools": [ZESTIMATE_TOOL],
-                "require_approval": "never",
-            },
-            {
-                "type": "mcp",
-                "server_label": "zillow_zip",
-                "server_description": (
-                    "Official Zillow MCP. ZIP / city for-sale count via "
-                    "zillow_city_neighborhood_real_estate_information. "
-                    "No average price. No Zillow account or API key."
-                ),
-                "server_url": MCP_URL,
-                "allowed_tools": [AREA_TOOL],
-                "require_approval": "never",
-            },
-        ],
+        "tools": mcp_tools(),
     }
 
     print("Pinned model: %s" % MODEL)
@@ -285,7 +293,9 @@ def main():
     print("allowed_tools: %s" % ", ".join(ALLOWED_TOOLS))
     print("Calling OpenAI (OpenAI then calls Zillow MCP)...\n")
     sys.stdout.flush()
-    resp = post_openai(openai_key, body)
+    resp = post_openai(api_key, body)
+    if resp is None:
+        return
 
     calls = 0
     listed = []
@@ -336,6 +346,29 @@ def main():
 
     print("=== Model answer ===")
     print(output_text(resp) or "(empty)")
+
+
+def main():
+    openai_key = os.environ.get("OPENAI_API_KEY") or ""
+    if not openai_key:
+        die("Class OpenAI key is not in the environment (Eddie loads it).")
+
+    if sys.stdin.isatty():
+        print_hint()
+
+    try:
+        while True:
+            prompt = read_prompt()
+            if prompt is None:
+                break
+            if not prompt:
+                if sys.stdin.isatty():
+                    print("Empty prompt. Try one of the examples.")
+                continue
+            ask_once(openai_key, prompt)
+            print("")
+    except KeyboardInterrupt:
+        print("\n")
 
 
 if __name__ == "__main__":
