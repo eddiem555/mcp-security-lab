@@ -71,7 +71,7 @@ def read_prompt():
     """One line from the student. None means quit (EOF). Empty string means skip."""
     try:
         if sys.stdin.isatty():
-            line = input("> ")
+            line = input("MCP Prompt> ")
         else:
             line = sys.stdin.readline()
             if line == "":
